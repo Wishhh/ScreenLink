@@ -3,13 +3,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { HostControls } from "@/components/host/HostControls";
 import { LivePreview } from "@/components/host/LivePreview";
+import { getSignalingConfigError } from "@/lib/config";
 import { getSignalingSocket } from "@/lib/socket/signalingClient";
 import { HostPeerManager } from "@/lib/webrtc/hostPeerManager";
 import { flushIceCandidates, queueOrAddIceCandidate } from "@/lib/webrtc/iceCandidates";
 import { IcePayload, SdpPayload, StreamStatus, ViewerJoinedPayload } from "@/types/signaling";
 
 export default function HomePage() {
-  const socketRef = useRef(getSignalingSocket());
+  const socketRef = useRef<ReturnType<typeof getSignalingSocket>>(null);
   const managerRef = useRef<HostPeerManager | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const roomIdRef = useRef<string | null>(null);
@@ -37,14 +38,31 @@ export default function HomePage() {
   }, []);
 
   useEffect(() => {
-    const socket = socketRef.current;
+    const configError = getSignalingConfigError();
+    if (configError) {
+      setError(configError);
+      setStatus("error");
+      return;
+    }
+
+    const socket = getSignalingSocket();
+    if (!socket) return;
+    socketRef.current = socket;
+
+    const onConnectError = (connectError: Error) => {
+      setError(`Cannot reach signaling server. Check NEXT_PUBLIC_SIGNALING_URL. (${connectError.message})`);
+      setStatus("error");
+    };
 
     socket.on("connect", () => {
+      setError(null);
       if (streamRef.current && roomIdRef.current) {
         socket.emit("host:create_room", { roomId: roomIdRef.current });
         setStatus("live");
       }
     });
+
+    socket.on("connect_error", onConnectError);
 
     socket.on("disconnect", () => {
       setStatus((prev) => (prev === "live" ? "disconnected" : prev));
@@ -128,6 +146,7 @@ export default function HomePage() {
 
     return () => {
       socket.off("connect");
+      socket.off("connect_error", onConnectError);
       socket.off("disconnect");
       socket.off("room:viewer_count");
       socket.off("viewer:joined");
@@ -145,7 +164,7 @@ export default function HomePage() {
     managerRef.current = null;
     iceQueuesRef.current.clear();
     if (roomIdRef.current) {
-      socketRef.current.emit("room:host_stopped", { roomId: roomIdRef.current });
+      socketRef.current?.emit("room:host_stopped", { roomId: roomIdRef.current });
     }
     roomIdRef.current = null;
     setRoomIdState(null);
@@ -156,6 +175,22 @@ export default function HomePage() {
 
   const startMirroring = async () => {
     setError(null);
+
+    const configError = getSignalingConfigError();
+    if (configError) {
+      setStatus("error");
+      setError(configError);
+      return;
+    }
+
+    const socket = getSignalingSocket();
+    if (!socket) {
+      setStatus("error");
+      setError("Signaling server is not configured.");
+      return;
+    }
+    socketRef.current = socket;
+
     if (!isBrowserSupported) {
       setStatus("error");
       setError("Your browser does not support WebRTC screen sharing.");
@@ -191,7 +226,7 @@ export default function HomePage() {
       managerRef.current = new HostPeerManager(stream);
       setLocalStream(stream);
       setStatus("live");
-      socketRef.current.emit("host:create_room", { roomId });
+      socket.emit("host:create_room", { roomId });
     } catch (err) {
       setStatus("error");
       if (err instanceof DOMException && err.name === "NotAllowedError") {

@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: screenlink-signaling
+    runtime: node
+    rootDir: signaling
+    buildCommand: npm install && npm run build
+    startCommand: npm run start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ALLOW_LAN_CORS
+        value: false

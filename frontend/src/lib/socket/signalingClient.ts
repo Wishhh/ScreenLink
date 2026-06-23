@@ -1,21 +1,38 @@
 import { io, Socket } from "socket.io-client";
-import { appConfig } from "../config";
+import { getSignalingConfigError, getSignalingUrl } from "../config";
 
 let socketInstance: Socket | null = null;
+let connectedUrl: string | null = null;
 
-export function getSignalingSocket(): Socket {
-  if (!socketInstance) {
-    socketInstance = io(appConfig.signalingUrl, {
-      transports: ["websocket", "polling"],
-      reconnection: true,
-      reconnectionAttempts: Infinity,
-      reconnectionDelay: 500
-    });
+export function getSignalingSocket(): Socket | null {
+  const configError = getSignalingConfigError();
+  if (configError) {
+    return null;
   }
+
+  const url = getSignalingUrl();
+  if (!url) {
+    return null;
+  }
+
+  if (socketInstance && connectedUrl === url) {
+    return socketInstance;
+  }
+
+  socketInstance?.disconnect();
+  socketInstance = io(url, {
+    transports: ["websocket", "polling"],
+    reconnection: true,
+    reconnectionAttempts: Infinity,
+    reconnectionDelay: 500
+  });
+  connectedUrl = url;
+
   return socketInstance;
 }
 
 export function disconnectSignalingSocket() {
   socketInstance?.disconnect();
   socketInstance = null;
+  connectedUrl = null;
 }

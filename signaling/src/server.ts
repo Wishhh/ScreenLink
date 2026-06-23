@@ -5,6 +5,7 @@ import { createServer } from "http";
 import { Server } from "socket.io";
 import { getOrCreateRoom, getRoom, removeViewerFromRooms, setHostDisconnected } from "./rooms";
 import { IceMessage, SdpMessage } from "./types";
+import { createCorsOriginChecker } from "./cors";
 
 const app = express();
 const httpServer = createServer(app);
@@ -14,13 +15,15 @@ const corsOrigins = (process.env.CORS_ORIGIN ?? "http://localhost:3000")
   .map((origin) => origin.trim())
   .filter(Boolean);
 
+const corsOriginChecker = createCorsOriginChecker(corsOrigins);
+
 const io = new Server(httpServer, {
   cors: {
-    origin: corsOrigins
+    origin: corsOriginChecker
   }
 });
 
-app.use(cors({ origin: corsOrigins }));
+app.use(cors({ origin: corsOriginChecker }));
 app.get("/health", (_, res) => {
   res.json({ ok: true });
 });

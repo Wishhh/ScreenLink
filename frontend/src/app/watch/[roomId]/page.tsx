@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { ViewerPlayer } from "@/components/viewer/ViewerPlayer";
+import { getSignalingConfigError } from "@/lib/config";
 import { getSignalingSocket } from "@/lib/socket/signalingClient";
 import { IcePayload, SdpPayload, StreamStatus } from "@/types/signaling";
 import { ViewerPeerClient } from "@/lib/webrtc/viewerPeerClient";
@@ -11,7 +12,7 @@ import { flushIceCandidates, queueOrAddIceCandidate } from "@/lib/webrtc/iceCand
 export default function WatchPage() {
   const params = useParams<{ roomId: string }>();
   const roomId = params.roomId;
-  const socketRef = useRef(getSignalingSocket());
+  const socketRef = useRef<ReturnType<typeof getSignalingSocket>>(null);
   const peerClientRef = useRef<ViewerPeerClient | null>(null);
   const iceQueueRef = useRef<RTCIceCandidateInit[]>([]);
 
@@ -28,7 +29,22 @@ export default function WatchPage() {
 
   useEffect(() => {
     if (!roomId) return;
-    const socket = socketRef.current;
+
+    const configError = getSignalingConfigError();
+    if (configError) {
+      setError(configError);
+      setStatus("error");
+      return;
+    }
+
+    const socket = getSignalingSocket();
+    if (!socket) {
+      setError("Signaling server is not configured.");
+      setStatus("error");
+      return;
+    }
+    socketRef.current = socket;
+
     const peerClient = new ViewerPeerClient((remoteStream) => {
       setStream(remoteStream);
       setStatus("live");
@@ -40,8 +56,14 @@ export default function WatchPage() {
       setStatus((prev) => (prev === "ended" ? prev : "idle"));
     };
 
+    const onConnectError = (connectError: Error) => {
+      setError(`Cannot reach signaling server. (${connectError.message})`);
+      setStatus("error");
+    };
+
     if (socket.connected) joinRoom();
     socket.on("connect", joinRoom);
+    socket.on("connect_error", onConnectError);
     socket.on("disconnect", () => {
       setStatus((prev) => (prev === "live" ? "disconnected" : prev));
     });
@@ -105,6 +127,7 @@ export default function WatchPage() {
 
     return () => {
       socket.off("connect", joinRoom);
+      socket.off("connect_error", onConnectError);
       socket.off("disconnect");
       socket.off("room:host_stopped");
       socket.off("room:waiting_for_host");
