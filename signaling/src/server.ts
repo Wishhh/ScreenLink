@@ -17,15 +17,26 @@ const corsOrigins = (process.env.CORS_ORIGIN ?? "http://localhost:3000")
 
 const corsOriginChecker = createCorsOriginChecker(corsOrigins);
 
-const io = new Server(httpServer, {
-  cors: {
-    origin: corsOriginChecker
-  }
+app.use(cors({ origin: corsOriginChecker }));
+app.get("/", (_, res) => {
+  res.json({
+    service: "screenlink-signaling",
+    status: "ok",
+    health: "/health",
+    socket: "/socket.io/"
+  });
+});
+app.get("/health", (_, res) => {
+  res.json({ ok: true, service: "screenlink-signaling" });
 });
 
-app.use(cors({ origin: corsOriginChecker }));
-app.get("/health", (_, res) => {
-  res.json({ ok: true });
+const io = new Server(httpServer, {
+  cors: {
+    origin: corsOriginChecker,
+    methods: ["GET", "POST"]
+  },
+  pingTimeout: 60000,
+  pingInterval: 25000
 });
 
 io.on("connection", (socket) => {
@@ -95,6 +106,10 @@ io.on("connection", (socket) => {
 });
 
 const port = Number(process.env.PORT ?? 4000);
-httpServer.listen(port, () => {
-  console.log(`signaling listening on ${port}`);
+const host = "0.0.0.0";
+
+httpServer.listen(port, host, () => {
+  console.log(`signaling listening on ${host}:${port}`);
+  console.log(`allowed CORS origins: ${corsOrigins.join(", ") || "(none configured)"}`);
+  console.log(`allow vercel origins: ${process.env.ALLOW_VERCEL_ORIGINS !== "false"}`);
 });

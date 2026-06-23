@@ -21,8 +21,39 @@ function isPrivateNetworkOrigin(origin: string) {
   }
 }
 
+function isVercelOrigin(origin: string) {
+  try {
+    const { protocol, hostname } = new URL(origin);
+    return protocol === "https:" && (hostname.endsWith(".vercel.app") || hostname === "vercel.app");
+  } catch {
+    return false;
+  }
+}
+
+function isRenderOrigin(origin: string) {
+  try {
+    const { protocol, hostname } = new URL(origin);
+    return protocol === "https:" && hostname.endsWith(".onrender.com");
+  } catch {
+    return false;
+  }
+}
+
+function matchesOriginPattern(origin: string, pattern: string) {
+  if (pattern === "*") return true;
+  if (pattern === origin) return true;
+  if (!pattern.includes("*")) return false;
+
+  const regex = new RegExp(
+    `^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`
+  );
+  return regex.test(origin);
+}
+
 export function createCorsOriginChecker(allowedOrigins: string[]) {
   const allowLanCors = process.env.ALLOW_LAN_CORS === "true";
+  const allowVercelOrigins = process.env.ALLOW_VERCEL_ORIGINS !== "false";
+  const allowRenderOrigins = process.env.ALLOW_RENDER_ORIGINS !== "false";
 
   return (origin: string | undefined, callback: (error: Error | null, allow?: boolean) => void) => {
     if (!origin) {
@@ -35,11 +66,27 @@ export function createCorsOriginChecker(allowedOrigins: string[]) {
       return;
     }
 
+    if (allowedOrigins.some((pattern) => matchesOriginPattern(origin, pattern))) {
+      callback(null, true);
+      return;
+    }
+
     if (allowLanCors && isPrivateNetworkOrigin(origin)) {
       callback(null, true);
       return;
     }
 
-    callback(new Error(`Origin not allowed by CORS: ${origin}`));
+    if (allowVercelOrigins && isVercelOrigin(origin)) {
+      callback(null, true);
+      return;
+    }
+
+    if (allowRenderOrigins && isRenderOrigin(origin)) {
+      callback(null, true);
+      return;
+    }
+
+    console.warn(`Blocked CORS origin: ${origin}`);
+    callback(null, false);
   };
 }

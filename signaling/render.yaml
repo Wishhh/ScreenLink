@@ -11,3 +11,7 @@ services:
         value: production
       - key: ALLOW_LAN_CORS
         value: false
+      - key: ALLOW_VERCEL_ORIGINS
+        value: true
+      - key: ALLOW_RENDER_ORIGINS
+        value: true

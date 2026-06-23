@@ -21,10 +21,11 @@ export function getSignalingSocket(): Socket | null {
 
   socketInstance?.disconnect();
   socketInstance = io(url, {
-    transports: ["websocket", "polling"],
+    transports: ["polling", "websocket"],
     reconnection: true,
     reconnectionAttempts: Infinity,
-    reconnectionDelay: 500
+    reconnectionDelay: 500,
+    timeout: 20000
   });
   connectedUrl = url;
 
