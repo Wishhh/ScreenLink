@@ -10,8 +10,16 @@ export function LivePreview({ stream }: Props) {
   const ref = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
-    if (!ref.current) return;
-    ref.current.srcObject = stream;
+    const video = ref.current;
+    if (!video) return;
+
+    if (!stream) {
+      video.srcObject = null;
+      return;
+    }
+
+    video.srcObject = stream;
+    void video.play().catch(() => {});
   }, [stream]);
 
   return (

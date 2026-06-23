@@ -7,6 +7,14 @@ import { getSignalingConfigError } from "@/lib/config";
 import { getSignalingSocket } from "@/lib/socket/signalingClient";
 import { HostPeerManager } from "@/lib/webrtc/hostPeerManager";
 import { flushIceCandidates, queueOrAddIceCandidate } from "@/lib/webrtc/iceCandidates";
+import {
+  CaptureMode,
+  MediaCapabilities,
+  detectMediaCapabilities,
+  getCapabilityHint
+} from "@/lib/media/captureCapabilities";
+import { applyVideoTrackHints, captureHostStream } from "@/lib/media/captureStream";
+import { copyOrShareLink } from "@/lib/share/shareLink";
 import { IcePayload, SdpPayload, StreamStatus, ViewerJoinedPayload } from "@/types/signaling";
 
 export default function HomePage() {
@@ -22,8 +30,10 @@ export default function HomePage() {
   const [optimizeMotion, setOptimizeMotion] = useState(false);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [roomIdState, setRoomIdState] = useState<string | null>(null);
-  const [isBrowserSupported, setIsBrowserSupported] = useState(false);
-  const [copyState, setCopyState] = useState<"idle" | "copied" | "error">("idle");
+  const [capabilities, setCapabilities] = useState<MediaCapabilities | null>(null);
+  const [captureMode, setCaptureMode] = useState<CaptureMode>("screen");
+  const [useFrontCamera, setUseFrontCamera] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "shared" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
 
   const shareUrl = useMemo(() => {
@@ -32,9 +42,9 @@ export default function HomePage() {
   }, [roomIdState]);
 
   useEffect(() => {
-    setIsBrowserSupported(
-      Boolean(window.RTCPeerConnection) && Boolean(navigator.mediaDevices?.getDisplayMedia)
-    );
+    const detected = detectMediaCapabilities();
+    setCapabilities(detected);
+    setCaptureMode(detected.defaultMode);
   }, []);
 
   useEffect(() => {
@@ -191,33 +201,36 @@ export default function HomePage() {
     }
     socketRef.current = socket;
 
-    if (!isBrowserSupported) {
+    if (!capabilities?.canHost) {
       setStatus("error");
-      setError("Your browser does not support WebRTC screen sharing.");
+      setError("This browser cannot host a stream. Try Chrome on Android or a desktop browser.");
+      return;
+    }
+
+    if (captureMode === "screen" && !capabilities.hasScreenShare) {
+      setStatus("error");
+      setError("Screen sharing is not supported on this device. Switch to camera mode.");
+      return;
+    }
+
+    if (captureMode === "camera" && !capabilities.hasCamera) {
+      setStatus("error");
+      setError("Camera sharing is not supported on this browser.");
       return;
     }
 
     try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: {
-          frameRate: { ideal: 60, max: 60 }
-        },
-        audio: includeAudio
-          ? {
-              echoCancellation: false,
-              noiseSuppression: false,
-              autoGainControl: false
-            }
-          : false
+      const stream = await captureHostStream({
+        mode: captureMode,
+        includeAudio,
+        optimizeMotion,
+        useFrontCamera,
+        isMobile: capabilities.isMobile
       });
 
-      const [screenTrack] = stream.getVideoTracks();
-      if (screenTrack) {
-        screenTrack.contentHint = optimizeMotion ? "motion" : "detail";
-        screenTrack.onended = () => {
-          stopMirroring();
-        };
-      }
+      applyVideoTrackHints(stream, captureMode, optimizeMotion, () => {
+        stopMirroring();
+      });
 
       const roomId = crypto.randomUUID();
       roomIdRef.current = roomId;
@@ -230,7 +243,15 @@ export default function HomePage() {
     } catch (err) {
       setStatus("error");
       if (err instanceof DOMException && err.name === "NotAllowedError") {
-        setError("Screen share permission denied. Please allow access and retry.");
+        setError(
+          captureMode === "screen"
+            ? "Permission denied. Allow screen sharing and retry."
+            : "Permission denied. Allow camera access and retry."
+        );
+        return;
+      }
+      if (err instanceof DOMException && err.name === "NotSupportedError") {
+        setError(err.message);
         return;
       }
       setError("Failed to start mirroring. Please retry.");
@@ -239,21 +260,21 @@ export default function HomePage() {
 
   const copyLink = async () => {
     if (!shareUrl) return;
-    try {
-      await navigator.clipboard.writeText(shareUrl);
-      setCopyState("copied");
-      setTimeout(() => setCopyState("idle"), 1400);
-    } catch {
+    const result = await copyOrShareLink(shareUrl);
+    if (result === "error") {
       setCopyState("error");
+      return;
     }
+    setCopyState(result);
+    setTimeout(() => setCopyState("idle"), 1400);
   };
 
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-6xl flex-col gap-6 p-6">
+    <main className="mx-auto flex min-h-screen w-full max-w-6xl flex-col gap-6 p-4 pb-8 sm:p-6">
       <header className="space-y-2">
-        <h1 className="text-3xl font-semibold tracking-tight">Screenlink</h1>
+        <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Screenlink</h1>
         <p className="text-sm text-slate-400">
-          Ultra-low-latency screen mirroring for quick one-to-many sessions.
+          Share your screen or camera from any device. Viewers only need the link.
         </p>
       </header>
 
@@ -261,8 +282,13 @@ export default function HomePage() {
         onStart={startMirroring}
         onStop={stopMirroring}
         onCopy={copyLink}
-        canStart={isBrowserSupported}
+        canStart={Boolean(capabilities?.canHost)}
         isSharing={Boolean(localStream)}
+        captureMode={captureMode}
+        onCaptureModeChange={setCaptureMode}
+        capabilities={capabilities}
+        useFrontCamera={useFrontCamera}
+        onToggleFrontCamera={setUseFrontCamera}
         includeAudio={includeAudio}
         onToggleAudio={setIncludeAudio}
         optimizeMotion={optimizeMotion}
@@ -271,6 +297,7 @@ export default function HomePage() {
         status={status}
         shareUrl={shareUrl}
         copyState={copyState}
+        capabilityHint={capabilities ? getCapabilityHint(capabilities) : null}
         error={error}
       />
 
