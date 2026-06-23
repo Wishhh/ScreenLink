@@ -18,8 +18,12 @@ export class HostPeerManager {
 
   createPeer(viewerId: string): RTCPeerConnection {
     const existing = this.peers.get(viewerId);
-    if (existing) {
+    if (existing && existing.connectionState !== "closed") {
       return existing;
+    }
+
+    if (existing) {
+      this.peers.delete(viewerId);
     }
 
     const pc = new RTCPeerConnection({

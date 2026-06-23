@@ -9,14 +9,18 @@ import { IceMessage, SdpMessage } from "./types";
 const app = express();
 const httpServer = createServer(app);
 
-const corsOrigin = process.env.CORS_ORIGIN ?? "http://localhost:3000";
+const corsOrigins = (process.env.CORS_ORIGIN ?? "http://localhost:3000")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
 const io = new Server(httpServer, {
   cors: {
-    origin: corsOrigin
+    origin: corsOrigins
   }
 });
 
-app.use(cors({ origin: corsOrigin }));
+app.use(cors({ origin: corsOrigins }));
 app.get("/health", (_, res) => {
   res.json({ ok: true });
 });
@@ -28,6 +32,12 @@ io.on("connection", (socket) => {
     room.active = true;
     socket.join(roomId);
     socket.emit("room:viewer_count", { roomId, viewerCount: room.viewers.size });
+
+    room.viewers.forEach((viewerId) => {
+      io.to(room.hostSocketId!).emit("viewer:joined", { roomId, viewerId });
+    });
+
+    io.to(roomId).emit("room:host_available", { roomId });
   });
 
   socket.on("viewer:join_room", ({ roomId }: { roomId: string }) => {
@@ -71,11 +81,12 @@ io.on("connection", (socket) => {
     });
 
     const viewerRooms = removeViewerFromRooms(socket.id);
-    io.emit("viewer:left", { viewerId: socket.id });
     viewerRooms.forEach((roomId) => {
       const room = getRoom(roomId);
-      if (!room?.hostSocketId) return;
-      io.to(room.hostSocketId).emit("room:viewer_count", { roomId, viewerCount: room.viewers.size });
+      if (room?.hostSocketId) {
+        io.to(room.hostSocketId).emit("viewer:left", { roomId, viewerId: socket.id });
+        io.to(room.hostSocketId).emit("room:viewer_count", { roomId, viewerCount: room.viewers.size });
+      }
     });
   });
 });

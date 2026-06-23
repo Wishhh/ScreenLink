@@ -5,6 +5,7 @@ import { HostControls } from "@/components/host/HostControls";
 import { LivePreview } from "@/components/host/LivePreview";
 import { getSignalingSocket } from "@/lib/socket/signalingClient";
 import { HostPeerManager } from "@/lib/webrtc/hostPeerManager";
+import { flushIceCandidates, queueOrAddIceCandidate } from "@/lib/webrtc/iceCandidates";
 import { IcePayload, SdpPayload, StreamStatus, ViewerJoinedPayload } from "@/types/signaling";
 
 export default function HomePage() {
@@ -12,6 +13,7 @@ export default function HomePage() {
   const managerRef = useRef<HostPeerManager | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const roomIdRef = useRef<string | null>(null);
+  const iceQueuesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
 
   const [status, setStatus] = useState<StreamStatus>("idle");
   const [viewerCount, setViewerCount] = useState(0);
@@ -56,7 +58,13 @@ export default function HomePage() {
       if (!managerRef.current || !roomIdRef.current) return;
       if (!socket.id) return;
       const currentRoomId = roomIdRef.current;
+
+      managerRef.current.closePeer(viewerId);
+      iceQueuesRef.current.delete(viewerId);
+
       const pc = managerRef.current.createPeer(viewerId);
+      const iceQueue: RTCIceCandidateInit[] = [];
+      iceQueuesRef.current.set(viewerId, iceQueue);
 
       pc.onicecandidate = (event) => {
         if (!event.candidate) return;
@@ -70,33 +78,47 @@ export default function HomePage() {
         } satisfies IcePayload);
       };
 
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      if (!socket.id) return;
-      const socketId = socket.id;
-      socket.emit("webrtc:offer", {
-        roomId: currentRoomId,
-        targetId: viewerId,
-        fromId: socketId,
-        sdp: offer
-      } satisfies SdpPayload);
+      try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        if (!socket.id) return;
+        const socketId = socket.id;
+        socket.emit("webrtc:offer", {
+          roomId: currentRoomId,
+          targetId: viewerId,
+          fromId: socketId,
+          sdp: offer
+        } satisfies SdpPayload);
+      } catch (negotiationError) {
+        console.error("Failed to negotiate with viewer", negotiationError);
+        setError("Failed to connect to a viewer.");
+      }
     });
 
     socket.on("webrtc:answer", async (payload: SdpPayload) => {
       const viewerId = payload.fromId;
       const pc = managerRef.current?.getPeer(viewerId);
-      if (!pc) return;
-      await pc.setRemoteDescription(payload.sdp);
+      const iceQueue = iceQueuesRef.current.get(viewerId);
+      if (!pc || !iceQueue) return;
+
+      try {
+        await pc.setRemoteDescription(payload.sdp);
+        await flushIceCandidates(pc, iceQueue);
+      } catch (negotiationError) {
+        console.error("Failed to apply viewer answer", negotiationError);
+      }
     });
 
     socket.on("webrtc:ice_candidate", async (payload: IcePayload) => {
       const pc = managerRef.current?.getPeer(payload.fromId);
-      if (!pc) return;
-      await pc.addIceCandidate(payload.candidate);
+      const iceQueue = iceQueuesRef.current.get(payload.fromId);
+      if (!pc || !iceQueue) return;
+      await queueOrAddIceCandidate(pc, payload.candidate, iceQueue);
     });
 
     socket.on("viewer:left", ({ viewerId }: { viewerId: string }) => {
       managerRef.current?.closePeer(viewerId);
+      iceQueuesRef.current.delete(viewerId);
     });
 
     socket.on("room:error", ({ message }: { message: string }) => {
@@ -121,6 +143,7 @@ export default function HomePage() {
     streamRef.current = null;
     managerRef.current?.closeAll();
     managerRef.current = null;
+    iceQueuesRef.current.clear();
     if (roomIdRef.current) {
       socketRef.current.emit("room:host_stopped", { roomId: roomIdRef.current });
     }

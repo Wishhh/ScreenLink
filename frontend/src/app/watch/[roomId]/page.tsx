@@ -6,12 +6,14 @@ import { ViewerPlayer } from "@/components/viewer/ViewerPlayer";
 import { getSignalingSocket } from "@/lib/socket/signalingClient";
 import { IcePayload, SdpPayload, StreamStatus } from "@/types/signaling";
 import { ViewerPeerClient } from "@/lib/webrtc/viewerPeerClient";
+import { flushIceCandidates, queueOrAddIceCandidate } from "@/lib/webrtc/iceCandidates";
 
 export default function WatchPage() {
   const params = useParams<{ roomId: string }>();
   const roomId = params.roomId;
   const socketRef = useRef(getSignalingSocket());
   const peerClientRef = useRef<ViewerPeerClient | null>(null);
+  const iceQueueRef = useRef<RTCIceCandidateInit[]>([]);
 
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [status, setStatus] = useState<StreamStatus>("idle");
@@ -52,6 +54,9 @@ export default function WatchPage() {
     socket.on("room:waiting_for_host", () => {
       setStatus("idle");
     });
+    socket.on("room:host_available", () => {
+      socket.emit("viewer:join_room", { roomId });
+    });
 
     socket.on("room:error", ({ message }: { message: string }) => {
       setError(message);
@@ -59,7 +64,9 @@ export default function WatchPage() {
 
     socket.on("webrtc:offer", async (payload: SdpPayload) => {
       if (payload.roomId !== roomId) return;
-      const pc = peerClient.ensurePeer();
+
+      iceQueueRef.current = [];
+      const pc = peerClient.resetPeer();
 
       pc.onicecandidate = (event) => {
         if (!event.candidate) return;
@@ -72,22 +79,28 @@ export default function WatchPage() {
         } satisfies IcePayload);
       };
 
-      await pc.setRemoteDescription(payload.sdp);
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
-      if (!socket.id) return;
-      socket.emit("webrtc:answer", {
-        roomId,
-        targetId: payload.fromId,
-        fromId: socket.id,
-        sdp: answer
-      } satisfies SdpPayload);
+      try {
+        await pc.setRemoteDescription(payload.sdp);
+        await flushIceCandidates(pc, iceQueueRef.current);
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        if (!socket.id) return;
+        socket.emit("webrtc:answer", {
+          roomId,
+          targetId: payload.fromId,
+          fromId: socket.id,
+          sdp: answer
+        } satisfies SdpPayload);
+      } catch (negotiationError) {
+        console.error("Failed to handle host offer", negotiationError);
+        setError("Failed to connect to host stream.");
+      }
     });
 
     socket.on("webrtc:ice_candidate", async (payload: IcePayload) => {
       const pc = peerClient.getPeer();
       if (!pc) return;
-      await pc.addIceCandidate(payload.candidate);
+      await queueOrAddIceCandidate(pc, payload.candidate, iceQueueRef.current);
     });
 
     return () => {
@@ -95,6 +108,7 @@ export default function WatchPage() {
       socket.off("disconnect");
       socket.off("room:host_stopped");
       socket.off("room:waiting_for_host");
+      socket.off("room:host_available");
       socket.off("room:error");
       socket.off("webrtc:offer");
       socket.off("webrtc:ice_candidate");

@@ -10,18 +10,34 @@ export class ViewerPeerClient {
     this.iceServers = [{ urls: "stun:stun.l.google.com:19302" }];
   }
 
-  ensurePeer() {
-    if (this.pc) return this.pc;
-    this.pc = new RTCPeerConnection({
+  private createConnection() {
+    const pc = new RTCPeerConnection({
       iceServers: this.iceServers,
       bundlePolicy: "balanced",
       rtcpMuxPolicy: "require"
     });
 
-    this.pc.ontrack = (event) => {
-      const [stream] = event.streams;
-      if (stream) this.onRemoteTrack(stream);
+    pc.ontrack = (event) => {
+      const stream =
+        event.streams.length > 0 ? event.streams[0] : new MediaStream([event.track]);
+      this.onRemoteTrack(stream);
     };
+
+    return pc;
+  }
+
+  ensurePeer() {
+    if (this.pc && this.pc.connectionState !== "closed") {
+      return this.pc;
+    }
+
+    this.pc = this.createConnection();
+    return this.pc;
+  }
+
+  resetPeer() {
+    this.close();
+    this.pc = this.createConnection();
     return this.pc;
   }
 
